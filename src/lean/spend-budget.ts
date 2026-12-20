@@ -28,6 +28,7 @@
 import * as fs from "fs";
 import * as path from "path";
 import type { Connection } from "@solana/web3.js";
+import { errText } from "./mask.js";
 
 /** the base fee of one transaction signature */
 export const LAMPORTS_PER_SIGNATURE = 5_000;
@@ -188,7 +189,7 @@ export class SpendLedger {
       fs.writeFileSync(tmp, JSON.stringify(this.mine));
       fs.renameSync(tmp, this.file);
       this.dirty = false; this.lastWriteMs = n;
-    } catch (e) { this.log(`WARNING budget: cannot write ${this.file}: ${String((e as Error)?.message ?? e).slice(0, 100)}`); }
+    } catch (e) { this.log(`WARNING budget: cannot write ${this.file}: ${errText(e).slice(0, 100)}`); }
   }
   private peerFiles(): KeeperSpendFile[] {
     if (this.o.memoryOnly) return [];
@@ -269,13 +270,18 @@ export class FeeSettler {
         if (i < 0) break;
         const q = this.queue[i];
         let fee: number | null = null, failed = false;
+        let timeoutId: ReturnType<typeof setTimeout> | undefined;
         try {
           const tx = await Promise.race([
             this.o.conn.getTransaction(q.sig, { commitment: "confirmed", maxSupportedTransactionVersion: 0 }),
-            new Promise<never>((_, rej) => setTimeout(() => rej(new Error("timeout")), this.o.rpcTimeoutMs ?? 4_000)),
+            new Promise<never>((_, rej) => {
+              timeoutId = setTimeout(() => rej(new Error("timeout")), this.o.rpcTimeoutMs ?? 4_000);
+            }),
           ]);
           if (tx?.meta) fee = tx.meta.fee;
-        } catch { failed = true; /* retry */ }
+        } catch { failed = true; /* retry */ } finally {
+          if (timeoutId !== undefined) clearTimeout(timeoutId);
+        }
         if (fee !== null) {
           this.queue.splice(i, 1);
           this.stats.settled++; this.stats.estimated += q.estimate; this.stats.actual += fee;
